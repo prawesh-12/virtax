@@ -11,6 +11,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::Ending;
 use super::bus::{Bus, lock};
+use super::catch::{Sample, Trap, Watch, sample};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wanted {
@@ -26,6 +27,20 @@ struct GateState {
     /// Whether the processors are held back for a while by a throttle, as a
     /// pause holds them, without the machine being wanted paused.
     throttled: bool,
+    trap: Option<Trap>,
+    /// The processor caught at the trap: all wait, as under a throttle, until it is let on.
+    caught: Option<usize>,
+    /// Counts the times the processors were asked where they are, and what each answered last.
+    asked: u64,
+    answers: Vec<Option<(u64, Sample)>>,
+}
+
+impl GateState {
+    fn waits(&self, id: usize) -> bool {
+        self.throttled
+            || self.caught.is_some()
+            || !self.present.get(id).copied().unwrap_or(false)
+    }
 }
 
 pub struct Gate {
@@ -39,8 +54,12 @@ impl Gate {
             state: Mutex::new(GateState {
                 wanted,
                 parked: 0,
+                answers: vec![None; present.len()],
                 present,
                 throttled: false,
+                trap: None,
+                caught: None,
+                asked: 0,
             }),
             changed: Condvar::new(),
         }
@@ -74,9 +93,7 @@ impl Gate {
     fn wanted_by(&self, id: usize) -> Wanted {
         let state = lock(&self.state);
         match state.wanted {
-            Wanted::Run if state.throttled || !state.present.get(id).copied().unwrap_or(false) => {
-                Wanted::Pause
-            }
+            Wanted::Run if state.waits(id) => Wanted::Pause,
             wanted => wanted,
         }
     }
@@ -86,8 +103,7 @@ impl Gate {
         state.parked += 1;
         self.changed.notify_all();
         while state.wanted == Wanted::Pause
-            || (state.wanted == Wanted::Run
-                && (state.throttled || !state.present.get(id).copied().unwrap_or(false)))
+            || (state.wanted == Wanted::Run && state.waits(id))
         {
             state = self
                 .changed
@@ -97,6 +113,83 @@ impl Gate {
         state.parked -= 1;
         self.changed.notify_all();
         state.wanted
+    }
+
+    fn set_trap(&self, trap: Option<Trap>) {
+        let mut state = lock(&self.state);
+        state.trap = trap;
+        if trap.is_none() {
+            state.caught = None;
+        }
+        self.changed.notify_all();
+    }
+
+    fn trap(&self) -> Option<Trap> {
+        lock(&self.state).trap
+    }
+
+    /// Processor `id` is at the trap: whether it is the one caught, and not another before it.
+    fn catch(&self, id: usize) -> bool {
+        let mut state = lock(&self.state);
+        if state.trap.is_none() || state.caught.is_some() {
+            return false;
+        }
+        state.caught = Some(id);
+        self.changed.notify_all();
+        true
+    }
+
+    fn let_on(&self) {
+        lock(&self.state).caught = None;
+        self.changed.notify_all();
+    }
+
+    /// The caught processor, once all `count` stand still.
+    fn caught(&self, count: usize) -> Option<usize> {
+        let state = lock(&self.state);
+        state.caught.filter(|_| state.parked >= count)
+    }
+
+    /// The question processor `id` has not answered yet.
+    fn asked(&self, id: usize) -> Option<u64> {
+        let state = lock(&self.state);
+        let last = state.answers.get(id)?.map_or(0, |(asked, _)| asked);
+        (last < state.asked).then_some(state.asked)
+    }
+
+    fn answer(&self, id: usize, asked: u64, sample: Sample) {
+        if let Some(slot) = lock(&self.state).answers.get_mut(id) {
+            *slot = Some((asked, sample));
+        }
+        self.changed.notify_all();
+    }
+
+    fn ask(&self) -> u64 {
+        let mut state = lock(&self.state);
+        state.asked += 1;
+        state.asked
+    }
+
+    /// The answers to question `asked` that come within `patience`: a processor that waits gives none.
+    fn answers(&self, asked: u64, patience: Duration) -> Vec<(usize, Sample)> {
+        let state = lock(&self.state);
+        let missing = |state: &mut GateState| {
+            state
+                .answers
+                .iter()
+                .enumerate()
+                .any(|(id, answer)| !state.waits(id) && answer.is_none_or(|(last, _)| last < asked))
+        };
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, patience, missing)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .answers
+            .iter()
+            .enumerate()
+            .filter_map(|(id, answer)| Some((id, answer.filter(|(last, _)| *last >= asked)?.1)))
+            .collect()
     }
 
     fn all_parked(&self, count: usize, patience: Duration) -> bool {
@@ -149,6 +242,7 @@ pub struct Buses {
     /// What the machine is shown read-only (its assets), by guest address:
     /// cache maintenance there is stepped over on arm64 (arch's abort.rs).
     pub readonly: Vec<std::ops::Range<u64>>,
+    pub guest: vm_memory::GuestMemoryMmap,
 }
 
 /// Interrupts processor thread `thread` out of KVM_RUN.
@@ -312,6 +406,35 @@ impl Processors {
         self.gate.set(Wanted::Run);
     }
 
+    /// Each processor takes the trap up itself, before it next runs: called while all of them stand still.
+    pub fn catch(&self, trap: Option<Trap>) {
+        self.gate.set_trap(trap);
+    }
+
+    pub fn trap(&self) -> Option<Trap> {
+        self.gate.trap()
+    }
+
+    /// The caught processor, once every other one stands still too; asking again is what stops one that slept
+    /// through the first kick.
+    pub fn caught(&self) -> Option<usize> {
+        let found = self.gate.caught(self.running.len());
+        if found.is_none() && self.gate.caught(0).is_some() {
+            self.kick();
+        }
+        found
+    }
+
+    pub fn let_on(&self) {
+        self.gate.let_on();
+    }
+
+    pub fn sample(&self) -> Vec<(usize, Sample)> {
+        let asked = self.gate.ask();
+        self.kick();
+        self.gate.answers(asked, Duration::from_millis(20))
+    }
+
     /// How many of the processors' threads have not ended.
     fn still_running(&self) -> usize {
         self.running
@@ -350,6 +473,7 @@ fn run(id: usize, cell: Vcpu, gate: &Gate, buses: &Buses, endings: &UnboundedSen
     RUN.with(|run| run.set(lock(&cell).get_kvm_run()));
     // SAFETY: pthread_self has no preconditions.
     buses.psci.here(id, unsafe { libc::pthread_self() });
+    let mut watch = Watch::default();
     let ending = loop {
         match gate.wanted_by(id) {
             Wanted::Run => {}
@@ -369,6 +493,14 @@ fn run(id: usize, cell: Vcpu, gate: &Gate, buses: &Buses, endings: &UnboundedSen
         }
         let mut vcpu = lock(&cell);
         buses.psci.before_run(id, &vcpu);
+        if let Some(asked) = gate.asked(id)
+            && let Ok(sample) = sample(&vcpu, &buses.guest)
+        {
+            gate.answer(id, asked, sample);
+        }
+        if let Err(error) = watch.ready(&vcpu, &buses.guest, gate.trap()) {
+            break Some(Ending::Crash(format!("cannot set a processor's trap: {error}")));
+        }
         match vcpu.run() {
             Ok(VcpuExit::IoIn(port, data)) => buses.ports.read(u64::from(port), data),
             Ok(VcpuExit::IoOut(port, data)) => buses.ports.write(u64::from(port), data),
@@ -401,6 +533,13 @@ fn run(id: usize, cell: Vcpu, gate: &Gate, buses: &Buses, endings: &UnboundedSen
                 let function = call.nr;
                 buses.psci.call(id, &vcpu, function, kick_thread);
             }
+            Ok(VcpuExit::Debug(_)) => match watch.stopped(&vcpu, &buses.guest, gate.trap()) {
+                Ok(true) if !gate.catch(id) => watch.again(),
+                Ok(_) => {}
+                Err(error) => {
+                    break Some(Ending::Crash(format!("cannot read a caught processor: {error}")));
+                }
+            },
             #[cfg(target_arch = "aarch64")]
             Ok(VcpuExit::Unsupported(kvm_bindings::KVM_EXIT_ARM_NISV)) => {
                 if let Err(words) = super::arch::without_syndrome(&mut vcpu, &buses.readonly) {

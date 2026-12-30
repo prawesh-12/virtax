@@ -1,5 +1,6 @@
 pub mod arch;
 pub mod bus;
+pub mod catch;
 pub mod comeback;
 pub mod hotplug;
 pub mod interrupts;
@@ -17,7 +18,7 @@ use anyhow::Context;
 use kvm_ioctls::{Kvm, VmFd};
 use tokio::sync::mpsc::UnboundedSender;
 use virtax_machine::{Block, HostFile, Machine, Net};
-use vm_memory::GuestMemoryBackend;
+use vm_memory::{Bytes as _, GuestAddress, GuestMemoryBackend};
 use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 
 use crate::assets::Mapping;
@@ -1088,6 +1089,7 @@ impl Built {
             memory: mmio,
             psci: arch::Psci::new(&vm, room.cpus, presence.clone())?,
             readonly,
+            guest: guest.clone(),
         });
 
         steps.mark("devices");
@@ -1614,6 +1616,83 @@ impl Vm {
     /// them run freely again.
     pub fn throttle(&self, share: f64) {
         self.processors.throttle(share);
+    }
+
+    /// Catches the first processor that comes to `trap`, and every other one with it; none lets all go on, and
+    /// catches no more.
+    pub fn catch(&self, trap: Option<catch::Trap>) -> anyhow::Result<()> {
+        let done = match self.processors.pause() {
+            vcpu::Paused::Whole => self.catch_still(trap),
+            vcpu::Paused::Ended => Ok(()),
+        };
+        self.processors.resume();
+        done
+    }
+
+    fn catch_still(&self, trap: Option<catch::Trap>) -> anyhow::Result<()> {
+        let guest = &self.maker.guest;
+        if let Some(before) = self.processors.trap() {
+            guest.write_slice(&[before.was], before.at())?;
+            self.processors.catch(None);
+        }
+        if let Some(trap) = trap {
+            let mut first = [0; 4];
+            guest.read_slice(&mut first, trap.at())?;
+            anyhow::ensure!(cfg!(target_arch = "x86_64"), "only x86-64 processors can be caught");
+            guest.write_slice(&[catch::BREAKPOINT], trap.at())?;
+            let (was, passed_over) = (first[0], catch::does_nothing(first));
+            self.processors
+                .catch(Some(catch::Trap { was, passed_over, ..trap }));
+        }
+        Ok(())
+    }
+
+    /// The processor that is caught, and its state, once the others stand still too.
+    pub fn caught(&self) -> anyhow::Result<Option<(usize, saved::Processor)>> {
+        let Some(id) = self.processors.caught() else {
+            return Ok(None);
+        };
+        let vcpu = self
+            .processors
+            .vcpus()
+            .get(id)
+            .context("the machine has no such processor")?;
+        Ok(Some((id, arch::save_processor(&lock(vcpu), &self.host)?)))
+    }
+
+    /// Lets the caught processor and the others go on, until one comes to the trap again.
+    pub fn let_on(&self) {
+        self.processors.let_on();
+    }
+
+    /// Makes `changes` while every processor stands still: all of them, or none when one's old bytes are not there.
+    pub fn mend(&self, changes: &[catch::Change]) -> anyhow::Result<bool> {
+        let done = match self.processors.pause() {
+            vcpu::Paused::Whole => self.mend_still(changes),
+            vcpu::Paused::Ended => Ok(false),
+        };
+        self.processors.resume();
+        done
+    }
+
+    fn mend_still(&self, changes: &[catch::Change]) -> anyhow::Result<bool> {
+        let guest = &self.maker.guest;
+        for change in changes {
+            let mut found = vec![0; change.old.len()];
+            guest.read_slice(&mut found, GuestAddress(change.at))?;
+            if found != change.old || change.old.len() != change.new.len() {
+                return Ok(false);
+            }
+        }
+        for change in changes {
+            guest.write_slice(&change.new, GuestAddress(change.at))?;
+        }
+        Ok(true)
+    }
+
+    /// Where each running processor is now.
+    pub fn sample(&self) -> Vec<(usize, catch::Sample)> {
+        self.processors.sample()
     }
 
     /// Lets a paused machine's processors run again, once each block whose

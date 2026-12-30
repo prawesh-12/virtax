@@ -26,6 +26,78 @@ service Vmm {
   rpc Gain(GainRequest) returns (Busy);
   rpc Seen(SeenRequest) returns (Seen);
   rpc Telemetry(TelemetryRequest) returns (stream TelemetryBatch);
+  // Stops the machine's processors the next time one of them comes to a
+  // function, in whatever program and at whatever address, for a tool that
+  // looks at real calls of it. The machine stays Running. Changes a byte of
+  // the machine's own copy of the page meanwhile: for machines made to be
+  // looked into only. Without a trap: puts the byte back, lets the machine go
+  // on and stops it no more.
+  rpc Catch(CatchRequest) returns (CatchAnswer);
+  // The processor that is stopped there, if one is. Never waits.
+  rpc Caught(CaughtRequest) returns (CaughtAnswer);
+  // Lets the stopped machine go on until the next time.
+  rpc LetOn(LetOnRequest) returns (LetOnAnswer);
+  // Where each running processor is now.
+  rpc Sample(SampleRequest) returns (SampleAnswer);
+  // Changes bytes of a running machine's memory while its processors stand
+  // still: all, or none when the old bytes of one are not there.
+  rpc Mend(MendRequest) returns (MendAnswer);
+}
+
+message MendRequest {
+  message Change {
+    // Counted from the start of the machine's memory.
+    uint64 at = 1;
+    bytes old = 2;
+    bytes new = 3;
+  }
+  repeated Change changes = 1;
+}
+
+message MendAnswer {
+  bool done = 1;
+}
+
+// Where a function begins.
+message Trap {
+  reserved 1;
+  // The number of the page of the machine's memory.
+  uint64 page = 2;
+  // Where in the page.
+  uint32 offset = 3;
+}
+
+message CatchRequest {
+  optional Trap trap = 1;
+}
+
+message CatchAnswer {}
+
+message CaughtRequest {}
+
+message CaughtAnswer {
+  message Held {
+    uint32 id = 1;
+    virtax.vmm.saved.Processor processor = 2;
+  }
+  optional Held held = 1;
+}
+
+message LetOnRequest {}
+
+message LetOnAnswer {}
+
+message SampleRequest {}
+
+message SampleAnswer {
+  message Place {
+    uint32 id = 1;
+    uint64 address = 2;
+    optional uint64 page = 3;
+    // Whether the processor ran a program, not the machine's kernel.
+    bool user = 4;
+  }
+  repeated Place places = 1;
 }
 
 message TelemetryRequest {

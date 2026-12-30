@@ -21,6 +21,7 @@ use crate::proto::{self, vmm_server};
 use crate::storage::Storage;
 use crate::vm::bus::lock;
 use crate::vm::{
+    catch,
     Backing, Beginning, Ending, NotRestored, Prepared, Room, Setup, Shape, Unresizable, Vm,
 };
 
@@ -612,6 +613,27 @@ impl Orders {
         tokio::task::spawn_blocking(move || work(&shared))
             .await
             .map_err(|error| Status::internal(format!("an order failed: {error}")))?
+    }
+
+    /// Runs `work` on the machine while it runs, whose phase that leaves as it is.
+    async fn running<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Vm) -> Result<T, Status> + Send + 'static,
+    ) -> Result<Response<T>, Status> {
+        self.blocking(move |shared| {
+            let holding = lock(&shared.holding);
+            let Holding::Busy(held) = &*holding else {
+                return Err(unoccupied());
+            };
+            if held.ending {
+                return Err(ending());
+            }
+            let (Phase::Running, Some(vm)) = (held.phase, &held.vm) else {
+                return Err(wrong_phase(held.phase));
+            };
+            work(vm).map(Response::new)
+        })
+        .await
     }
 
     async fn politely(&self, grace: Duration) -> Result<Option<Response<proto::Busy>>, Status> {
@@ -1373,6 +1395,96 @@ impl vmm_server::Vmm for Orders {
             vm.throttle(share);
             tracing::info!(share, "the machine's processors run a share of the time");
             Ok(Response::new(busy(held)))
+        })
+        .await
+    }
+
+    async fn catch(
+        &self,
+        request: Request<proto::CatchRequest>,
+    ) -> Result<Response<proto::CatchAnswer>, Status> {
+        let trap = request.into_inner().trap.map(|trap| catch::Trap {
+            page: trap.page,
+            offset: trap.offset,
+            was: 0,
+            passed_over: false,
+        });
+        self.running(move |vm| {
+            vm.catch(trap)
+                .map_err(|error| Status::failed_precondition(format!("{error:#}")))?;
+            tracing::info!(?trap, "the machine's processors are caught where asked");
+            Ok(proto::CatchAnswer {})
+        })
+        .await
+    }
+
+    async fn caught(
+        &self,
+        _request: Request<proto::CaughtRequest>,
+    ) -> Result<Response<proto::CaughtAnswer>, Status> {
+        self.running(|vm| {
+            let caught = vm
+                .caught()
+                .map_err(|error| cannot_save(format!("{error:#}")))?;
+            Ok(proto::CaughtAnswer {
+                held: caught.map(|(id, processor)| proto::caught_answer::Held {
+                    id: u32::try_from(id).unwrap_or(u32::MAX),
+                    processor: Some(processor),
+                }),
+            })
+        })
+        .await
+    }
+
+    async fn let_on(
+        &self,
+        _request: Request<proto::LetOnRequest>,
+    ) -> Result<Response<proto::LetOnAnswer>, Status> {
+        self.running(|vm| {
+            vm.let_on();
+            Ok(proto::LetOnAnswer {})
+        })
+        .await
+    }
+
+    async fn mend(
+        &self,
+        request: Request<proto::MendRequest>,
+    ) -> Result<Response<proto::MendAnswer>, Status> {
+        let changes: Vec<catch::Change> = request
+            .into_inner()
+            .changes
+            .into_iter()
+            .map(|change| catch::Change {
+                at: change.at,
+                old: change.old,
+                new: change.new,
+            })
+            .collect();
+        self.running(move |vm| {
+            let done = vm
+                .mend(&changes)
+                .map_err(|error| Status::internal(format!("{error:#}")))?;
+            tracing::info!(done, changes = changes.len(), "the machine's own copy is mended");
+            Ok(proto::MendAnswer { done })
+        })
+        .await
+    }
+
+    async fn sample(
+        &self,
+        _request: Request<proto::SampleRequest>,
+    ) -> Result<Response<proto::SampleAnswer>, Status> {
+        self.running(|vm| {
+            let places = vm.sample().into_iter().map(|(id, at)| proto::sample_answer::Place {
+                id: u32::try_from(id).unwrap_or(u32::MAX),
+                address: at.address,
+                page: at.page,
+                user: at.user,
+            });
+            Ok(proto::SampleAnswer {
+                places: places.collect(),
+            })
         })
         .await
     }
