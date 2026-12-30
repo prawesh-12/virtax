@@ -262,7 +262,13 @@ const MERGE_AGAIN: Duration = Duration::from_secs(60);
 /// has fewer: past that they are merged too, and the point goes on naming
 /// the layers it had, which stay in the pool while it names them. Another
 /// machine's region always holds its layers back.
-fn mergeable(state: &State, id: &MachineId, under: &[MemoryLayerName]) -> Vec<MemoryLayerName> {
+/// Layers of improvements are never merged: they are taken out by name.
+fn mergeable(
+    state: &State,
+    id: &MachineId,
+    under: &[MemoryLayerName],
+    improving: &BTreeSet<MemoryLayerName>,
+) -> Vec<MemoryLayerName> {
     let points_hold = under.len() < MOST_LAYERS / 2;
     let elsewhere: BTreeSet<&MemoryLayerName> = state
         .points
@@ -279,7 +285,9 @@ fn mergeable(state: &State, id: &MachineId, under: &[MemoryLayerName]) -> Vec<Me
         )
         .collect();
     let alone = |layer: &MemoryLayerName| {
-        !elsewhere.contains(layer) && state.memory.get(layer).is_some_and(|found| found.whole)
+        !elsewhere.contains(layer)
+            && !improving.contains(layer)
+            && state.memory.get(layer).is_some_and(|found| found.whole)
     };
     under
         .split(|layer| !alone(layer))
@@ -1645,6 +1653,9 @@ enum Job {
         wanted: Box<Machine>,
         captures: Vec<(PointId, Point)>,
     },
+    /// Its improvements alone, while the rest of its work waits to be tried
+    /// again: they need nothing of its vmm.
+    Improve,
 }
 
 /// The work for one machine, in a task of its own: what nothing else waits for.
@@ -3391,6 +3402,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
             changes.mark_unchanged();
             self.forget_called_off();
             self.shared.unfollow_not_coming();
+            let records = improve::Records::now(&self.shared.parts.paths.held);
             self.pass(ticked).await;
             self.take_the_taps();
             ticked = false;
@@ -3406,6 +3418,10 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 tokio::select! {
                     _ = changes.changed() => None,
                     () = tokio::time::sleep(TICK) => {
+                        ticked = true;
+                        None
+                    }
+                    () = records.changed() => {
                         ticked = true;
                         None
                     }
@@ -4369,7 +4385,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         let slot = self.slots.entry(id.clone()).or_default();
         slot.trying = match &job {
             Job::Reconcile { wanted, .. } => Some(Box::new(asked(wanted))),
-            Job::Ask(_) | Job::Leave | Job::SendAgain { .. } => None,
+            Job::Ask(_) | Job::Leave | Job::SendAgain { .. } | Job::Improve => None,
         };
         slot.stopping = CancellationToken::new();
         let done = Arc::new(AtomicBool::new(false));
@@ -4626,6 +4642,10 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                             failing.holds(wanted, Instant::now(), slot.running.is_some())
                         })
                     {
+                        // Not at every wake: this job's own end is one.
+                        if ticked && runs_on(slot.running.as_ref(), wanted) {
+                            self.hand_out(&id, Job::Improve, &state, position, seen);
+                        }
                         continue;
                     }
                     if let Some(slot) = self.slots.get_mut(&id)
@@ -5915,7 +5935,8 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
 
     /// Forgets `layer` in the host module unless something here uses it now:
     /// a region this worker holds, other than those in `given_up`, a task
-    /// that marked it (`Hand::uses`), or a machine expected here. The layer
+    /// that marked it (`Hand::uses`), an improvement, though no machine may
+    /// have it now, or a machine expected here. The layer
     /// is marked as being forgotten unless a task has marked it, both under
     /// the `using` lock: a task that marks it after waits for that mark to
     /// go (`forgotten`), finds the layer gone and brings it, and one that
@@ -5929,6 +5950,10 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         given_up: &BTreeSet<RegionName>,
         kept_of: Option<&MachineId>,
     ) -> anyhow::Result<Option<Outcome>> {
+        if improve::layers(&self.improvements()).contains(layer) {
+            tracing::debug!(%layer, "a layer of memory is kept, not forgotten: an improvement needs it");
+            return Ok(None);
+        }
         let held = lock(&self.held).0.values().any(|machine| {
             machine.regions.iter().any(|region| {
                 !given_up.contains(&region.name)
@@ -6022,6 +6047,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             .flat_map(|region| region.under.iter().cloned())
             .collect();
         used.extend(lock(&self.using).marks.keys().cloned());
+        used.extend(improve::layers(&self.improvements()));
         used.extend(
             lock(&self.expecting)
                 .values()
@@ -7883,6 +7909,15 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
     fn order_save(&self, layer: &MemoryLayerName) {
         let first = lock(&self.saving).insert(layer.clone());
         let heard = &self.parts.link.heard;
+        // The cluster drops an improvement's layer from the pool when no
+        // machine has it any more: what was heard of its save then says
+        // nothing. The storage server looks into the pool itself, so a layer
+        // that is there after all is not written again.
+        if !self.whole(std::slice::from_ref(layer))
+            && improve::layers(&self.improvements()).contains(layer)
+        {
+            heard.not_saved(layer);
+        }
         let under_way = !first
             && (heard.read(|heard| heard.saved.contains(layer))
                 || !heard
@@ -7936,7 +7971,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     tracing::warn!(%id, %to, "the still copy is not sent again; it is kept held still and asked for again: {error:#}");
                 }
             }
+            Job::Improve => self.improve(id).await,
             Job::Reconcile { wanted, captures } => {
+                // Before its vmm is asked, which may take long to answer.
+                if runs_on(self.running.as_ref(), &wanted) {
+                    self.improve(id).await;
+                }
                 let looked = self.look(id).await;
                 let mut failures: Vec<(PointId, Unthrough)> = Vec::new();
                 // In the order they were asked, the lowest top first: a later
@@ -8960,12 +9000,25 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .get(id)
             .is_some_and(|since| since.elapsed() < MERGE_AGAIN)
         {
+            // A withdrawal does not wait for the next merge: a full pool
+            // refuses them all.
+            self.improve(id).await;
             return;
         }
-        let done = match self.agree_chain(state, id).await {
-            Ok(true) => self.merge_one(state, id).await,
-            Ok(false) => Ok(()),
-            Err(error) => Err(error),
+        let mut later: Option<Arc<State>> = None;
+        let done = loop {
+            let state = later.as_deref().unwrap_or(state);
+            let records = improve::Records::now(&self.parts.paths.held);
+            self.improve(id).await;
+            let done = match self.agree_chain(state, id, &records).await {
+                Ok(true) => self.merge_one(state, id, &records).await,
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if done.is_err() || !records.are_changed() {
+                break done;
+            }
+            later = Some(self.parts.cluster.state());
         };
         match done {
             Ok(()) => {
@@ -8978,15 +9031,21 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         }
     }
 
-    async fn merge_one(&mut self, state: &State, id: &MachineId) -> anyhow::Result<()> {
+    async fn merge_one(
+        &mut self,
+        state: &State,
+        id: &MachineId,
+        records: &improve::Records,
+    ) -> anyhow::Result<()> {
         let Some(held) = lock(&self.held).0.get(id).cloned() else {
             return Ok(());
         };
+        let improving = improve::layers(&self.improvements());
         let Some((region, run)) = held
             .regions
             .iter()
             .filter(|region| region.under.len() + 1 > self.longest)
-            .map(|region| (region, mergeable(state, id, &region.under)))
+            .map(|region| (region, mergeable(state, id, &region.under, &improving)))
             .find(|(_, run)| !run.is_empty())
         else {
             return Ok(());
@@ -9011,11 +9070,11 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 found.under.clone_from(&made.under);
             }
         }
-        self.keep_held(durable::Keeping::Synced);
+        self.keep_held_and_improve(id).await;
         tracing::info!(%id, region = %region.name, %merged, layers = run.len(), "layers of the machine's memory are merged into one");
         self.forget_merged_away(id, &run).await;
         let state = self.parts.cluster.state();
-        self.agree_chain(&state, id).await.map(|_| ())
+        self.agree_chain(&state, id, records).await.map(|_| ())
     }
 
     /// Brings the regions the cluster has of `id` to the chain the host
@@ -9023,8 +9082,16 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// a layer here that the pool does not have yet is named beside the
     /// layers it replaced, put into the pool, and only then named in their
     /// place; a layer the cluster names that is no longer here is dropped.
-    /// Says whether the two agree, which is when a merge may begin.
-    async fn agree_chain(&mut self, state: &State, id: &MachineId) -> anyhow::Result<bool> {
+    /// Says whether the two agree, which is when a merge may begin. A save it
+    /// waits for goes on without it when `records` change meanwhile: an
+    /// improvement that is withdrawn must not wait for a slow pool. The next
+    /// call carries on from what the cluster and the host module have.
+    async fn agree_chain(
+        &mut self,
+        state: &State,
+        id: &MachineId,
+        records: &improve::Records,
+    ) -> anyhow::Result<bool> {
         let Some(held) = lock(&self.held).0.get(id).cloned() else {
             return Ok(false);
         };
@@ -9048,7 +9115,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .regions
             .iter()
             .flat_map(|region| &region.under)
-            .filter(|layer| !state.memory.get(*layer).is_some_and(|found| found.whole))
+            // As the cluster has them now: it may have dropped one since `state`.
+            .filter(|layer| !self.whole(std::slice::from_ref(*layer)))
             .cloned()
             .collect();
         if !unsaved.is_empty() {
@@ -9083,13 +9151,16 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             for layer in &unsaved {
                 self.order_save(layer);
             }
-            self.until_cluster(
+            let saved = self.until_cluster(
                 SAVING,
                 "its merged layer of memory to be in the pool",
                 |order| matches!(order, Order::Save(layer) if unsaved.contains(layer)),
                 |_| self.whole(&unsaved),
-            )
-            .await?;
+            );
+            tokio::select! {
+                saved = saved => saved?,
+                () = records.changed() => return Ok(false),
+            }
         }
         self.parts.cluster.register(Change::Regions {
             machine: id.clone(),
@@ -10116,6 +10187,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 }]
             }
         };
+        let regions = self.improved(id, regions);
         if from.is_some() {
             let layers: Vec<MemoryLayerName> = regions
                 .iter()
@@ -12849,6 +12921,16 @@ async fn unless_stopped<T>(
     }
 }
 
+/// Whether the machine runs, and is to go on so: then its layers may be
+/// changed under it.
+fn runs_on(running: Option<&Running>, wanted: &Machine) -> bool {
+    running.is_some_and(|running| running.phase == Phase::Running)
+        && wanted.phase == Phase::Running
+        && wanted.wanted == Phase::Running
+        && wanted.moving.is_none()
+        && wanted.arriving.is_none()
+}
+
 /// What follows the failure of the work for `id` asked `asked`: tried again
 /// after a while that grows with each failure in a row for the same thing
 /// asked, and, with no vmm here, left as it is after [`TRIES`] of them.
@@ -13330,6 +13412,7 @@ mod disks;
 pub(crate) mod durable;
 mod forgotten;
 mod guard;
+mod improve;
 mod laying;
 mod left_over;
 mod module_calls;
