@@ -21,6 +21,9 @@ members = [
     "guest/kernel",
     "ingress/bin",
     "installer",
+    "kinship/plan",
+    "kinship/tool",
+    "kinship/twin",
     "machine",
     "plugins/try",
     "program",
@@ -54,6 +57,8 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+kinship-plan = { path = "kinship/plan" }
+kinship-twin = { path = "kinship/twin" }
 virtax-client = { path = "client" }
 virtax-cluster = { path = "cluster" }
 virtax-fabric-endpoint = { path = "fabric/endpoint" }
