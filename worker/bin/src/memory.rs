@@ -47,9 +47,9 @@ pub trait Memory: Send + Sync + 'static {
         as_: &MemoryLayerName,
     ) -> anyhow::Result<Made>;
 
-    /// The shared layer `layer` put above `above` under `region`, whose
-    /// machine runs on, and how many of its pages that machine does not see,
-    /// as it has its own.
+    /// Inserts the shared layer `layer` above `above` in `region` while the
+    /// machine keeps running. Also returns how many of the layer's pages are
+    /// hidden, because the machine has its own copy of them.
     fn insert(
         &self,
         region: &RegionName,
@@ -60,8 +60,8 @@ pub trait Memory: Send + Sync + 'static {
         anyhow::bail!("no layer can be put under {region}")
     }
 
-    /// The shared layer `layer` taken out from under `region`, whose machine
-    /// runs on.
+    /// Removes the shared layer `layer` from `region` while the machine keeps
+    /// running.
     fn take_out(
         &self,
         region: &RegionName,

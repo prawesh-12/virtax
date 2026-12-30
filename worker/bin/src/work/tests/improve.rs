@@ -30,7 +30,7 @@ fn wish(bench: &Bench, record: &Record) {
     keep(&improve::directory(&bench.shared.parts.paths.held), record).unwrap();
 }
 
-/// The improvement's layers are in the host module, as the tool leaves them.
+/// Puts the improvement's layers into the host module, as the tool does.
 fn made(bench: &Bench, record: &Record) {
     let mut module = bench.memory.0.lock().unwrap();
     for layer in &record.layers {
@@ -50,7 +50,7 @@ async fn go(bench: &Bench, name: &str, phase: Phase) {
     want(&bench.local, phase_of(name, phase)).await;
 }
 
-/// The layers of the machine's memory as the cluster has them.
+/// The layers of the machine's memory according to the cluster.
 fn known(bench: &Bench, name: &str) -> Vec<String> {
     bench.local.state().machines[&MachineId::from(name)].regions[0]
         .layers
@@ -59,7 +59,7 @@ fn known(bench: &Bench, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Waits until the cluster has what `right` says of the machine's layers.
+/// Waits until `right` accepts the layers that the cluster has for the machine.
 async fn until(bench: &Bench, name: &str, what: &str, right: impl Fn(&[String]) -> bool) {
     let done = tokio::time::timeout(Duration::from_secs(20), async {
         while !right(&known(bench, name)) {
@@ -79,7 +79,8 @@ fn has(layers: &[String], record: &Record) -> bool {
         && layers.iter().filter(|one| record.layers.contains(one)).count() == 2
 }
 
-/// Withdrawn: the door is out, and the code stays, as a thread may be in it.
+/// After a withdrawal the door is gone, but the code stays, because a thread
+/// may be executing in it.
 fn has_code_only(layers: &[String], record: &Record) -> bool {
     layers.contains(&record.layers[0]) && !layers.contains(&record.layers[1])
 }
@@ -88,8 +89,8 @@ fn has_none(layers: &[String], record: &Record) -> bool {
     !layers.iter().any(|one| record.layers.contains(one))
 }
 
-/// A machine that has been asleep once, so that a shared layer lies under it,
-/// and an improvement of that layer.
+/// Creates a machine that has slept once, so that it has a shared layer, and an
+/// improvement on that layer.
 async fn improvable(bench: &Bench, name: &str, address: &str) -> Record {
     bench.create(name, address).await;
     want(&bench.local, phase_of(name, Phase::Running)).await;
@@ -111,7 +112,8 @@ async fn a_running_machine_is_given_an_improvement_and_the_pool_has_its_layers()
     assert_eq!(bench.phase("m-faster"), Phase::Running);
     let now = bench.local.state().machines[&MachineId::from("m-faster")].regions[0].at;
     assert_eq!(now, region, "its memory is the one it had");
-    // The cluster has them beside the parent before the pool has them whole.
+    // The cluster lists the layers next to the parent before they are
+    // completely in the pool.
     until(&bench, "m-faster", "its layers are in the pool", |_| {
         let state = bench.local.state();
         record.layers.iter().all(|layer| state.memory[&MemoryLayerName::from(layer.as_str())].whole)
@@ -186,8 +188,8 @@ async fn an_improvement_the_cluster_dropped_while_no_machine_had_it_is_saved_ane
     bench.end().await;
 }
 
-/// Waits until the door is under a machine, or under none: long before a
-/// failed merge is tried again.
+/// Waits until the machine has the door, or does not have it any more. The time
+/// limit is far shorter than the wait before a failed merge is tried again.
 async fn soon(bench: &Bench, door: &MemoryLayerName, wanted: bool) {
     let open = || {
         let module = bench.memory.0.lock().unwrap();
@@ -200,8 +202,9 @@ async fn soon(bench: &Bench, door: &MemoryLayerName, wanted: bool) {
     }
 }
 
-/// The pool has one layer to a name. So a door that opens again has the next
-/// one, and a machine that slept with the old one wakes with the new one only.
+/// The pool keeps one layer per name, so a door that opens again gets a new
+/// name. A machine that slept with the old door must wake up with only the new
+/// one.
 #[tokio::test]
 async fn a_machine_that_slept_with_an_earlier_door_wakes_with_the_one_of_now() {
     let bench = Bench::new().await;
@@ -221,15 +224,15 @@ async fn a_machine_that_slept_with_an_earlier_door_wakes_with_the_one_of_now() {
     bench.end().await;
 }
 
-/// A disk may take many seconds for a record: a withdrawal is noted in memory
-/// first.
+/// Writing a record can take many seconds on a slow disk, so a withdrawal is
+/// first noted in memory.
 #[tokio::test]
 async fn a_withdrawal_counts_before_its_record_is_written() {
     let bench = Bench::new().await;
     let mut record = improvable(&bench, "m-noted", "10.64.0.13").await;
     let door = MemoryLayerName::from(record.layers[1].as_str());
     let directory = improve::directory(&bench.shared.parts.paths.held);
-    // In a server this is a link into memory.
+    // On a real server this is a link into memory.
     std::fs::create_dir_all(directory.join(kinship_plan::record::WITHDRAWN)).unwrap();
     wish(&bench, &record);
     soon(&bench, &door, true).await;
@@ -243,8 +246,8 @@ async fn a_withdrawal_counts_before_its_record_is_written() {
     bench.end().await;
 }
 
-/// A full pool refuses every save, and a merge that failed is not tried again
-/// for a minute.
+/// A full pool refuses every save, and a failed merge is not tried again for a
+/// minute.
 #[tokio::test]
 async fn a_withdrawal_does_not_wait_for_a_pool_that_refuses() {
     let bench = Bench::new().await;
@@ -268,7 +271,7 @@ async fn a_withdrawal_does_not_wait_for_a_slow_pool() {
     bench.here.lock().unwrap().saving_slowly = true;
     wish(&bench, &record);
     soon(&bench, &door, true).await;
-    // Its layers are being saved now, which does not end.
+    // The save of its layers has started and never finishes.
     tokio::time::sleep(Duration::from_millis(300)).await;
     record.share = 0;
     wish(&bench, &record);
@@ -278,8 +281,8 @@ async fn a_withdrawal_does_not_wait_for_a_slow_pool() {
     bench.end().await;
 }
 
-/// The pool may take long, as when a disk is slow. The machine wakes without
-/// the improvement then, and is given it as it runs.
+/// Loading a layer from the pool can take long on a slow disk. The machine must
+/// wake up without the improvement and get it later, while it runs.
 #[tokio::test]
 async fn a_waking_machine_does_not_wait_for_an_improvement_the_pool_does_not_have_yet() {
     let bench = Bench::new().await;
@@ -297,8 +300,8 @@ async fn a_waking_machine_does_not_wait_for_an_improvement_the_pool_does_not_hav
     bench.end().await;
 }
 
-/// A vmm that does not answer has the machine's other work wait, up to
-/// minutes. An improvement needs nothing of it.
+/// If a vmm does not answer, the machine's other work can wait for minutes.
+/// Improvements do not need the vmm, so they must not wait.
 #[tokio::test]
 async fn a_withdrawal_does_not_wait_for_a_vmm_that_does_not_answer() {
     let bench = Bench::new().await;
@@ -318,8 +321,9 @@ async fn a_withdrawal_does_not_wait_for_a_vmm_that_does_not_answer() {
     bench.end().await;
 }
 
-/// A machine that has an improvement and comes to such a server is made
-/// without its door. The code stays: a thread may be in it.
+/// A machine with the improvement that moves to a server without the needed CPU
+/// feature must be created without the door. The code layer stays, because a
+/// thread may be executing in it.
 #[tokio::test]
 async fn a_server_whose_processor_lacks_what_the_code_needs_gives_it_to_no_machine() {
     let bench = Bench::new().await;

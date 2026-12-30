@@ -112,8 +112,8 @@ pub enum MergeFailure {
     NotTogether(NotTogether),
 }
 
-/// `above` is not a layer under the region, or the layer to put in or take
-/// out is under it already or not at all.
+/// `above` is not a layer of the region, the layer to insert is already in its
+/// chain, or the layer to remove is not in it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InsertFailure {
     #[error(transparent)]

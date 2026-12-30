@@ -26,27 +26,28 @@ service Vmm {
   rpc Gain(GainRequest) returns (Busy);
   rpc Seen(SeenRequest) returns (Seen);
   rpc Telemetry(TelemetryRequest) returns (stream TelemetryBatch);
-  // Stops the machine's processors the next time one of them comes to a
-  // function, in whatever program and at whatever address, for a tool that
-  // looks at real calls of it. The machine stays Running. Changes a byte of
-  // the machine's own copy of the page meanwhile: for machines made to be
-  // looked into only. Without a trap: puts the byte back, lets the machine go
-  // on and stops it no more.
+  // Stops all of the machine's processors when one of them next reaches a
+  // function, in any program and at any address. A tool uses this to look at
+  // real calls. The machine's phase stays Running. This changes one byte in the
+  // machine's own copy of the page, so use it only on machines that were
+  // created to be inspected. A request without a trap restores the byte,
+  // resumes the machine, and stops catching.
   rpc Catch(CatchRequest) returns (CatchAnswer);
-  // The processor that is stopped there, if one is. Never waits.
+  // Returns the processor that is stopped at the trap, if there is one. Never
+  // waits.
   rpc Caught(CaughtRequest) returns (CaughtAnswer);
-  // Lets the stopped machine go on until the next time.
+  // Resumes the stopped machine until the next call.
   rpc LetOn(LetOnRequest) returns (LetOnAnswer);
-  // Where each running processor is now.
+  // Returns the current location of each running processor.
   rpc Sample(SampleRequest) returns (SampleAnswer);
-  // Changes bytes of a running machine's memory while its processors stand
-  // still: all, or none when the old bytes of one are not there.
+  // Changes bytes in the memory of a running machine while its processors are
+  // paused. Applies all changes, or none if some old bytes do not match.
   rpc Mend(MendRequest) returns (MendAnswer);
 }
 
 message MendRequest {
   message Change {
-    // Counted from the start of the machine's memory.
+    // Offset from the start of the machine's memory.
     uint64 at = 1;
     bytes old = 2;
     bytes new = 3;
@@ -58,12 +59,12 @@ message MendAnswer {
   bool done = 1;
 }
 
-// Where a function begins.
+// The location of a function's entry.
 message Trap {
   reserved 1;
-  // The number of the page of the machine's memory.
+  // The page number in the machine's memory.
   uint64 page = 2;
-  // Where in the page.
+  // The offset within the page.
   uint32 offset = 3;
 }
 
@@ -94,7 +95,7 @@ message SampleAnswer {
     uint32 id = 1;
     uint64 address = 2;
     optional uint64 page = 3;
-    // Whether the processor ran a program, not the machine's kernel.
+    // Whether the processor was running a program and not the guest kernel.
     bool user = 4;
   }
   repeated Place places = 1;

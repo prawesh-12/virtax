@@ -262,7 +262,8 @@ const MERGE_AGAIN: Duration = Duration::from_secs(60);
 /// has fewer: past that they are merged too, and the point goes on naming
 /// the layers it had, which stay in the pool while it names them. Another
 /// machine's region always holds its layers back.
-/// Layers of improvements are never merged: they are taken out by name.
+/// Layers of improvements are never merged, because they are later removed by
+/// name.
 fn mergeable(
     state: &State,
     id: &MachineId,
@@ -1653,8 +1654,8 @@ enum Job {
         wanted: Box<Machine>,
         captures: Vec<(PointId, Point)>,
     },
-    /// Its improvements alone, while the rest of its work waits to be tried
-    /// again: they need nothing of its vmm.
+    /// Updates only the machine's improvements, while its failed work waits for
+    /// the next try. Improvements do not need the vmm.
     Improve,
 }
 
@@ -4642,7 +4643,8 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                             failing.holds(wanted, Instant::now(), slot.running.is_some())
                         })
                     {
-                        // Not at every wake: this job's own end is one.
+                        // Do this only on a tick. The end of this job also
+                        // wakes the loop, which would start it again at once.
                         if ticked && runs_on(slot.running.as_ref(), wanted) {
                             self.hand_out(&id, Job::Improve, &state, position, seen);
                         }
@@ -5935,8 +5937,8 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
 
     /// Forgets `layer` in the host module unless something here uses it now:
     /// a region this worker holds, other than those in `given_up`, a task
-    /// that marked it (`Hand::uses`), an improvement, though no machine may
-    /// have it now, or a machine expected here. The layer
+    /// that marked it (`Hand::uses`), an improvement (even if no machine has it
+    /// now), or a machine expected here. The layer
     /// is marked as being forgotten unless a task has marked it, both under
     /// the `using` lock: a task that marks it after waits for that mark to
     /// go (`forgotten`), finds the layer gone and brings it, and one that
@@ -7909,10 +7911,10 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
     fn order_save(&self, layer: &MemoryLayerName) {
         let first = lock(&self.saving).insert(layer.clone());
         let heard = &self.parts.link.heard;
-        // The cluster drops an improvement's layer from the pool when no
-        // machine has it any more: what was heard of its save then says
-        // nothing. The storage server looks into the pool itself, so a layer
-        // that is there after all is not written again.
+        // The cluster drops an improvement's layer from the pool once no
+        // machine has it. An earlier report that it was saved is then out of
+        // date. The storage server checks the pool itself, so an existing layer
+        // is not written twice.
         if !self.whole(std::slice::from_ref(layer))
             && improve::layers(&self.improvements()).contains(layer)
         {
@@ -7973,7 +7975,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
             Job::Improve => self.improve(id).await,
             Job::Reconcile { wanted, captures } => {
-                // Before its vmm is asked, which may take long to answer.
+                // Do this before asking the vmm, which may take long to answer.
                 if runs_on(self.running.as_ref(), &wanted) {
                     self.improve(id).await;
                 }
@@ -9000,8 +9002,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .get(id)
             .is_some_and(|since| since.elapsed() < MERGE_AGAIN)
         {
-            // A withdrawal does not wait for the next merge: a full pool
-            // refuses them all.
+            // A withdrawal must not wait for the next merge, because a full
+            // pool refuses every merge.
             self.improve(id).await;
             return;
         }
@@ -9082,10 +9084,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// a layer here that the pool does not have yet is named beside the
     /// layers it replaced, put into the pool, and only then named in their
     /// place; a layer the cluster names that is no longer here is dropped.
-    /// Says whether the two agree, which is when a merge may begin. A save it
-    /// waits for goes on without it when `records` change meanwhile: an
-    /// improvement that is withdrawn must not wait for a slow pool. The next
-    /// call carries on from what the cluster and the host module have.
+    /// Returns whether the two agree, which is when a merge may begin. If
+    /// `records` change while it waits for a save, it stops waiting, because a
+    /// withdrawal must not wait for a slow pool. The next call continues from
+    /// the state of the cluster and the host module.
     async fn agree_chain(
         &mut self,
         state: &State,
@@ -9115,7 +9117,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .regions
             .iter()
             .flat_map(|region| &region.under)
-            // As the cluster has them now: it may have dropped one since `state`.
+            // Check the current state of the cluster, which may have dropped a
+            // layer since `state` was read.
             .filter(|layer| !self.whole(std::slice::from_ref(*layer)))
             .cloned()
             .collect();
@@ -12921,8 +12924,8 @@ async fn unless_stopped<T>(
     }
 }
 
-/// Whether the machine runs, and is to go on so: then its layers may be
-/// changed under it.
+/// Whether the machine is running and should keep running. Only then may its
+/// layers be changed.
 fn runs_on(running: Option<&Running>, wanted: &Machine) -> bool {
     running.is_some_and(|running| running.phase == Phase::Running)
         && wanted.phase == Phase::Running

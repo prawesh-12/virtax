@@ -1059,7 +1059,7 @@ impl Hearing {
         self.changed.send_modify(|generation| *generation += 1);
     }
 
-    /// Forgets that `layer` was heard to be saved: the cluster has since
+    /// Forgets the report that `layer` was saved, because the cluster has since
     /// dropped it from the pool.
     pub fn not_saved(&self, layer: &MemoryLayerName) {
         self.change(|heard| {

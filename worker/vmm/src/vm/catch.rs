@@ -1,23 +1,25 @@
-//! Catching a processor at a function, for a tool that looks at real calls of it: the processor stops before the
-//! first instruction, and every other one with it, until the tool lets them go on. The machine's phase stays Running,
-//! so that whatever watches the machine does not take it for a paused one.
+//! Stops a machine at a function, so that a tool can look at real calls. When a processor reaches the function, it
+//! stops before the first instruction, and all other processors stop too, until the tool resumes them. The machine's
+//! phase stays Running, so nothing that watches the machine takes it for paused.
 //!
-//! The function's first byte in the machine's memory becomes a breakpoint, so every program that has the page is
-//! caught, at whatever address: each new process has a library at another one. When the instruction there does nothing
-//! for the original function, `endbr64` or the door in its place, it is passed over as the processor goes on. Any
-//! other is put back for a moment and run alone: another processor may come by uncaught then.
+//! The first byte of the function in the machine's memory is replaced by a breakpoint. This catches every program that
+//! uses the page, at any address, because each new process maps a library at a different one.
+//!
+//! If the instruction at that place does nothing for the original function (`endbr64`, or a door), it is skipped when
+//! the processor resumes. Any other instruction is restored for a moment and executed alone. During that moment,
+//! another processor can pass without being caught.
 
 use kvm_ioctls::VcpuFd;
 use vm_memory::GuestAddress;
 
-/// Where processors are caught, in the machine's memory.
+/// Where in the machine's memory to catch processors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Trap {
     pub page: u64,
     pub offset: u32,
-    /// The byte that the breakpoint took the place of.
+    /// The original byte that the breakpoint replaced.
     pub was: u8,
-    /// Whether the first instruction does nothing.
+    /// Whether the first instruction does nothing and can be skipped.
     pub passed_over: bool,
 }
 
@@ -29,15 +31,16 @@ impl Trap {
 
 /// `int3`
 pub const BREAKPOINT: u8 = 0xcc;
-/// How many bytes `endbr64` and a door have.
+/// The length in bytes of `endbr64`, and of a door.
 const PASSED_OVER: u64 = 4;
 
-/// Whether these four bytes are `endbr64`, or a door: a short jump and two bytes that are never reached.
+/// Whether these four bytes are `endbr64` or a door. A door is a short jump, followed by two bytes that are never
+/// reached.
 pub fn does_nothing(first: [u8; 4]) -> bool {
     matches!(first, [0xf3, 0x0f, 0x1e, 0xfa] | [0xeb, _, 0xcc, 0xcc])
 }
 
-/// Bytes of the machine's memory to change, for a page it has a copy of its own of.
+/// Bytes to change in a page that the machine has its own copy of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub at: u64,
@@ -45,25 +48,25 @@ pub struct Change {
     pub new: Vec<u8>,
 }
 
-/// Where a processor was when it was asked.
+/// Where a processor was when it was sampled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {
     pub address: u64,
-    /// The memory page the address leads to, when it leads to one.
+    /// The memory page of the address, if it is mapped.
     pub page: Option<u64>,
-    /// Whether it ran a program, not the machine's kernel.
+    /// Whether it was running a program and not the guest kernel.
     pub user: bool,
 }
 
-/// What one processor's thread keeps of its trap.
+/// The state of the trap for one processor's thread.
 #[derive(Debug, Default)]
 pub struct Watch {
     armed: bool,
-    /// It was caught, and goes on with the function's first instruction.
+    /// It was caught and resumes with the function's first instruction.
     over: bool,
-    /// It runs that instruction alone, with the breakpoint away.
+    /// It is executing that one instruction while the breakpoint is removed.
     stepping: bool,
-    /// The breakpoint it came to is the machine's own, which gets to hear of it.
+    /// The breakpoint belongs to the machine itself, so the guest must receive it.
     inject: bool,
 }
 
@@ -79,7 +82,7 @@ mod x86 {
     use super::*;
 
     impl Watch {
-        /// Brings the processor to where it goes on, and its debug state to `trap`; called before each run.
+        /// Prepares the processor to resume, and updates its debug state to match `trap`. Called before each run.
         pub fn ready(
             &mut self,
             vcpu: &VcpuFd,
@@ -101,14 +104,15 @@ mod x86 {
                 Some(trap) if over => {
                     let mut regs = vcpu.get_regs()?;
                     regs.rip += PASSED_OVER;
-                    // What was caught may stand elsewhere by now only if somebody else moved it: never here.
+                    // The processor can be somewhere else only if something else changed its registers, which never
+                    // happens here.
                     debug_assert_eq!(regs.rip % 4096, u64::from(trap.offset) + PASSED_OVER);
                     vcpu.set_regs(&regs)?;
                 }
-                // The step was interrupted before it was done: it is still to be done alone.
+                // The single step was interrupted before it finished. It must still run alone.
                 Some(_) if self.stepping => return Ok(()),
                 Some(_) => {}
-                // Without a trap the first instruction is back in its place: it just runs.
+                // Without a trap, the original first instruction is back in place and runs normally.
                 None => {
                     self.armed |= self.stepping;
                     self.stepping = false;
@@ -130,7 +134,7 @@ mod x86 {
             Ok(())
         }
 
-        /// The processor came to a breakpoint: whether it is the trap.
+        /// Handles a breakpoint. Returns whether it was the trap.
         pub fn stopped(
             &mut self,
             vcpu: &VcpuFd,
@@ -146,13 +150,13 @@ mod x86 {
             let at = sample(vcpu, guest)?;
             let here = at.page.map(|page| GuestAddress(page * 4096 + at.address % 4096));
             self.over = trap.is_some_and(|trap| Some(trap.at()) == here);
-            // The byte may have been put back since the processor came to it: then it goes on as if nothing was.
+            // The byte may have been restored after the processor hit it. Then the processor resumes normally.
             let still = here.is_some_and(|here| guest.read_obj::<u8>(here).is_ok_and(|byte| byte == BREAKPOINT));
             self.inject = !self.over && still;
             Ok(self.over)
         }
 
-        /// The trap is still to be hit: another processor was caught first.
+        /// The processor must reach the trap again, because another processor was caught first.
         pub fn again(&mut self) {
             self.over = false;
         }
@@ -180,8 +184,8 @@ mod x86 {
     const FIVE_LEVELS: u64 = 1 << 12;
     const FRAME: u64 = 0x000f_ffff_ffff_f000;
 
-    /// The memory page that `address` leads to. KVM_TRANSLATE does not say it of a program's address: it looks as the
-    /// kernel would, which SMAP forbids to read a program's pages.
+    /// The memory page that `address` maps to. KVM_TRANSLATE cannot be used for a program's address: it checks access
+    /// as the kernel, and SMAP forbids the kernel to read a program's pages.
     pub(super) fn page(
         guest: &impl GuestMemoryBackend,
         cr3: u64,
@@ -258,7 +262,7 @@ mod tests {
     fn a_programs_address_leads_to_its_page_through_small_and_large_entries() {
         let guest = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 1 << 16)]).unwrap();
         let put = |at: u64, entry: u64| guest.write_obj(entry, GuestAddress(at)).unwrap();
-        // The tables are at 0x1000 to 0x4000; bit 63 forbids running, and says nothing of the place.
+        // The tables are at 0x1000 to 0x4000. Bit 63 forbids execution and is not part of the address.
         put(0x1000 + 0xff * 8, 0x2007);
         put(0x2000, 0x3007);
         put(0x3000 + 8, 0x4007);

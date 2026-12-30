@@ -615,7 +615,7 @@ impl Orders {
             .map_err(|error| Status::internal(format!("an order failed: {error}")))?
     }
 
-    /// Runs `work` on the machine while it runs, whose phase that leaves as it is.
+    /// Runs `work` on a running machine without changing its phase.
     async fn running<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Vm) -> Result<T, Status> + Send + 'static,

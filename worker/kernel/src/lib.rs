@@ -35,10 +35,11 @@ const COPIES_OUTSIDE_LOCKS: &str = "/sys/module/virtax_host/parameters/copies_ou
 pub const ABI_PARAMETER: &str = "/sys/module/virtax_host/parameters/abi";
 const MODULE: &str = "/sys/module/virtax_host";
 
-/// The numbers of the module's ABI this build can use: 3, 2, which has no
-/// [`Control::insert`] nor [`Control::take_out`], and 1, which also has
-/// no regions listing ([`Control::regions`] says None) and lays past keep
-/// with no bound (no [`NoRoom`]).
+/// The ABI versions of the module that this build can use. Version 3 is the
+/// current one. Version 2 has no [`Control::insert`] and no
+/// [`Control::take_out`]. Version 1 also has no regions listing
+/// ([`Control::regions`] says None) and lays past keep with no bound (no
+/// [`NoRoom`]).
 pub const KNOWN_ABIS: &[u32] = &[1, 2, abi::VERSION];
 
 /// The number of the ABI the loaded host module speaks, from its parameter

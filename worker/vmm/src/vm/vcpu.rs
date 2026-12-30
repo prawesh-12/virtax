@@ -28,9 +28,9 @@ struct GateState {
     /// pause holds them, without the machine being wanted paused.
     throttled: bool,
     trap: Option<Trap>,
-    /// The processor caught at the trap: all wait, as under a throttle, until it is let on.
+    /// The processor that is caught at the trap. All processors wait until it is resumed.
     caught: Option<usize>,
-    /// Counts the times the processors were asked where they are, and what each answered last.
+    /// Counts the requests for the processors' locations. Each processor's last answer is kept with its number.
     asked: u64,
     answers: Vec<Option<(u64, Sample)>>,
 }
@@ -128,7 +128,8 @@ impl Gate {
         lock(&self.state).trap
     }
 
-    /// Processor `id` is at the trap: whether it is the one caught, and not another before it.
+    /// Processor `id` reached the trap. Returns whether it is the caught one. That is false if another processor was
+    /// first.
     fn catch(&self, id: usize) -> bool {
         let mut state = lock(&self.state);
         if state.trap.is_none() || state.caught.is_some() {
@@ -144,13 +145,13 @@ impl Gate {
         self.changed.notify_all();
     }
 
-    /// The caught processor, once all `count` stand still.
+    /// The caught processor, once all `count` processors have stopped.
     fn caught(&self, count: usize) -> Option<usize> {
         let state = lock(&self.state);
         state.caught.filter(|_| state.parked >= count)
     }
 
-    /// The question processor `id` has not answered yet.
+    /// The number of the request that processor `id` has not answered yet.
     fn asked(&self, id: usize) -> Option<u64> {
         let state = lock(&self.state);
         let last = state.answers.get(id)?.map_or(0, |(asked, _)| asked);
@@ -170,7 +171,7 @@ impl Gate {
         state.asked
     }
 
-    /// The answers to question `asked` that come within `patience`: a processor that waits gives none.
+    /// The answers to request `asked` that arrive within `patience`. A waiting processor gives none.
     fn answers(&self, asked: u64, patience: Duration) -> Vec<(usize, Sample)> {
         let state = lock(&self.state);
         let missing = |state: &mut GateState| {
@@ -406,7 +407,7 @@ impl Processors {
         self.gate.set(Wanted::Run);
     }
 
-    /// Each processor takes the trap up itself, before it next runs: called while all of them stand still.
+    /// Sets the trap. Call this while all processors are stopped. Each one applies the trap before its next run.
     pub fn catch(&self, trap: Option<Trap>) {
         self.gate.set_trap(trap);
     }
@@ -415,8 +416,8 @@ impl Processors {
         self.gate.trap()
     }
 
-    /// The caught processor, once every other one stands still too; asking again is what stops one that slept
-    /// through the first kick.
+    /// The caught processor, once all others have stopped too. Call it repeatedly: each call signals the processors
+    /// again, in case one was asleep during the first signal.
     pub fn caught(&self) -> Option<usize> {
         let found = self.gate.caught(self.running.len());
         if found.is_none() && self.gate.caught(0).is_some() {

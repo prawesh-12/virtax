@@ -94,8 +94,9 @@ pub const Merge = extern struct {
     region: Region,
 };
 
-/// Puts `layer` above the layer `above` in the region's chain. `hidden` says
-/// how many of its pages this region does not see, as a layer above has them.
+/// Inserts `layer` above the layer `above` in the region's chain. `hidden`
+/// returns how many of its pages this region does not see, because a higher
+/// layer has them.
 pub const Insert = extern struct {
     failure: Failure,
     hidden: u32,
@@ -105,7 +106,7 @@ pub const Insert = extern struct {
     region: Region,
 };
 
-/// Takes `layer` out of the region's chain again.
+/// Removes `layer` from the region's chain.
 pub const TakeOut = extern struct {
     failure: Failure,
     hidden: u32,

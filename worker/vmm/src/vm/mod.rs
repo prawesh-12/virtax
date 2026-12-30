@@ -1618,8 +1618,8 @@ impl Vm {
         self.processors.throttle(share);
     }
 
-    /// Catches the first processor that comes to `trap`, and every other one with it; none lets all go on, and
-    /// catches no more.
+    /// Catches the first processor that reaches `trap`, and stops all others with it. `None` resumes all processors and
+    /// stops catching.
     pub fn catch(&self, trap: Option<catch::Trap>) -> anyhow::Result<()> {
         let done = match self.processors.pause() {
             vcpu::Paused::Whole => self.catch_still(trap),
@@ -1647,7 +1647,7 @@ impl Vm {
         Ok(())
     }
 
-    /// The processor that is caught, and its state, once the others stand still too.
+    /// The caught processor and its state, once all others have stopped too.
     pub fn caught(&self) -> anyhow::Result<Option<(usize, saved::Processor)>> {
         let Some(id) = self.processors.caught() else {
             return Ok(None);
@@ -1660,12 +1660,12 @@ impl Vm {
         Ok(Some((id, arch::save_processor(&lock(vcpu), &self.host)?)))
     }
 
-    /// Lets the caught processor and the others go on, until one comes to the trap again.
+    /// Resumes all processors until one reaches the trap again.
     pub fn let_on(&self) {
         self.processors.let_on();
     }
 
-    /// Makes `changes` while every processor stands still: all of them, or none when one's old bytes are not there.
+    /// Applies `changes` while all processors are paused. Applies all of them, or none if some old bytes do not match.
     pub fn mend(&self, changes: &[catch::Change]) -> anyhow::Result<bool> {
         let done = match self.processors.pause() {
             vcpu::Paused::Whole => self.mend_still(changes),
@@ -1690,7 +1690,7 @@ impl Vm {
         Ok(true)
     }
 
-    /// Where each running processor is now.
+    /// The current location of each running processor.
     pub fn sample(&self) -> Vec<(usize, catch::Sample)> {
         self.processors.sample()
     }

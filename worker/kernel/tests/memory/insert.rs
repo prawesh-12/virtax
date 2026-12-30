@@ -11,7 +11,8 @@ use crate::common::{
 };
 use crate::mapping::{Address, Mapping};
 
-/// The byte of a page the tests change, as [`Mapping::write`] does.
+/// The offset within a page of the byte that the tests change, the same as in
+/// [`Mapping::write`].
 const AT: usize = 100;
 const NEW: u8 = 0xee;
 
@@ -32,8 +33,9 @@ fn under(region: &Region) -> Vec<MemoryLayerName> {
         .collect()
 }
 
-/// A shared layer that has only `changed` of the pages over `over`, each with
-/// its byte [`AT`] made `byte`: the region it was written in is gone.
+/// Creates a shared layer over `over` that contains only the pages in
+/// `changed`, with the byte at [`AT`] set to `byte`. The region used to write
+/// it is removed.
 fn improvement(
     control: &Control,
     name: &str,

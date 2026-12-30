@@ -1,9 +1,12 @@
-//! Improvements: shared layers that give every relative of a machine a better
-//! version of a function. The records in the folder `kinship`, beside the
-//! file of what the worker holds, say which layers are wanted above which.
-//! The worker brings each machine there: a running one on its next look, any
-//! other as its memory is made. A machine never waits for an improvement: one
-//! whose layers cannot be had is left out and told in the log.
+//! Improvements: shared layers that give a faster version of a function to
+//! every machine that was forked from the same parent. The records are in the
+//! folder `kinship`, next to the worker's `held.json`. They say which layers
+//! belong above which parent.
+//!
+//! The worker applies them to each machine. A running machine is updated at the
+//! next check, and any other machine when its memory is created. A machine
+//! never waits for an improvement. If a layer is not available, the machine
+//! runs without the improvement, and the log says so.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -25,7 +28,7 @@ pub(super) fn directory(held: &Path) -> PathBuf {
     held.with_file_name("kinship")
 }
 
-/// The folder of the records as it was before a pass read them.
+/// The state of the records folder before a pass read the records.
 pub(super) struct Records {
     directory: PathBuf,
     seen: [Option<SystemTime>; 2],
@@ -43,13 +46,13 @@ impl Records {
             .map(|directory| std::fs::metadata(directory).and_then(|found| found.modified()).ok())
     }
 
-    /// Whether a record was kept, removed or withdrawn since.
+    /// Whether a record was written, removed, or withdrawn since then.
     pub(super) fn are_changed(&self) -> bool {
         Self::written(&self.directory) != self.seen
     }
 
-    /// Waits until a record is kept or removed, so that an improvement does
-    /// not wait for the machines' next look.
+    /// Waits until a record is written or removed, so that a change takes
+    /// effect before the next regular check of the machines.
     pub(super) async fn changed(&self) {
         while !self.are_changed() {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -57,7 +60,7 @@ impl Records {
     }
 }
 
-/// The layers the improvements need: each parent and what lies above it.
+/// All layers that the improvements need: each parent, and the layers above it.
 pub(super) fn layers(improvements: &[Improvement]) -> BTreeSet<MemoryLayerName> {
     improvements
         .iter()
@@ -79,9 +82,9 @@ fn step(memory: &dyn Memory, region: &RegionName, step: &Step) -> anyhow::Result
     }
 }
 
-/// `record` as it is wanted here: a server whose processor lacks what the code
-/// needs has it withdrawn, so that a machine that comes with it loses its
-/// door before it runs.
+/// Adapts `record` to this server. If the CPU lacks a feature that the code
+/// needs, the improvement counts as withdrawn here. A machine that moves to
+/// this server then loses the door before it runs.
 fn as_this_server_can(record: Record) -> Improvement {
     let lacks = record.lacks(kinship_plan::record::processor()).join(", ");
     if lacks.is_empty() || record.share == 0 {
@@ -111,11 +114,12 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         }
     }
 
-    /// `improvements` as they can be given now: one with a layer that is not
-    /// to be had counts as withdrawn. A `running` machine is given what this
-    /// host's module has or the pool has whole. One whose memory is made now
-    /// only the latter: it would wait for the rest to be saved, and gets it
-    /// at its first look.
+    /// The `improvements` that can be applied now. An improvement with an
+    /// unavailable layer counts as withdrawn. For a `running` machine, a layer
+    /// is available if this host's module has it or if the pool has all of it.
+    /// For a machine whose memory is being created, only the pool counts.
+    /// Otherwise the machine would have to wait until the layer is saved. It
+    /// gets the improvement at its first check instead.
     fn at_hand(&self, improvements: Vec<Improvement>, running: bool) -> Vec<Improvement> {
         let there = |layer: &String| {
             let layer = MemoryLayerName::from(layer.as_str());
@@ -141,8 +145,8 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             .collect()
     }
 
-    /// `regions` as they are to be made for `id`: with the layers of the
-    /// improvements it should have.
+    /// Adds the layers of the improvements that machine `id` should have to
+    /// `regions`, before its memory is created.
     pub(super) fn improved(&self, id: &MachineId, regions: Vec<Region>) -> Vec<Region> {
         let improvements = self.at_hand(self.improvements(), false);
         if improvements.is_empty() {
@@ -162,17 +166,17 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
 }
 
 impl<C: Cluster, P: Processes> Hand<C, P> {
-    /// Gives a machine that runs here the improvements it should have, and
-    /// takes out those it should not. A failure is told and tried again at
-    /// the machine's next look.
+    /// Inserts the improvements that a running machine should have, and removes
+    /// the ones it should not have. A failure is logged and tried again at the
+    /// machine's next check.
     pub(super) async fn improve(&mut self, id: &MachineId) {
         if let Err(error) = self.improve_regions(id).await {
             tracing::warn!(%id, "its improvements are not as wanted: {error:#}");
         }
     }
 
-    /// Keeps what this worker holds, as `keep_held` does, and gives and takes
-    /// improvements of `id` while the disk takes its time.
+    /// Saves the worker's state, as `keep_held` does, and keeps updating the
+    /// improvements of `id` while the disk is writing.
     pub(super) async fn keep_held_and_improve(&mut self, id: &MachineId) {
         let shared = std::sync::Arc::clone(&self.shared);
         let mut keeping = tokio::task::spawn_blocking(move || shared.keep_held(durable::Keeping::Synced));
@@ -207,7 +211,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             for one in steps(&under, &wanted(&under, &id.0, &improvements)) {
                 if let Step::Insert { layer, .. } = &one {
                     let layer = MemoryLayerName::from(layer.as_str());
-                    // After this server started again, only the pool has it.
+                    // After a restart of this server, only the pool has the
+                    // layer.
                     if self.parts.memory.held(&layer).is_err() {
                         self.bring(None, &[layer]).await?;
                     }
@@ -222,8 +227,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         found.under.clone_from(&made.under);
                     }
                 }
-                // Not waited for: a slow disk must not hold up the next
-                // withdrawal. A start of this worker asks the host module.
+                // Do not wait for the write, because a slow disk must not delay
+                // the next withdrawal. If the worker restarts before the write
+                // is done, it asks the host module for the current state.
                 let shared = std::sync::Arc::clone(&self.shared);
                 drop(tokio::task::spawn_blocking(move || shared.keep_held(durable::Keeping::Synced)));
                 tracing::info!(%id, region = %region.name, ?one, hidden, "the machine's layers are changed as it runs");

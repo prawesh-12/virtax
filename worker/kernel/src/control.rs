@@ -30,12 +30,12 @@ fn path(file: &HostFile) -> Result<abi::Path, Unencodable> {
 
 pub struct Control(File);
 
-/// A region whose chain has a layer more, or one less.
+/// A region after one layer was added to its chain or removed from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inserted {
     pub region: Region,
-    /// How many of the layer's pages the region does not see, since a layer
-    /// above it has them too: the machine's own copies, most often.
+    /// How many of the layer's pages the region does not see, because a higher
+    /// layer has them too. Usually these are the machine's own copies.
     pub hidden: u32,
 }
 
@@ -212,10 +212,10 @@ impl Control {
         })
     }
 
-    /// The whole shared layer `layer` put directly above `above` in the chain
-    /// of `region`. The machine runs on: each page the layer has is the old
-    /// one or the new one to it, never a mix. A layer of more than 64 pages
-    /// and a chain that is full already are errors.
+    /// Inserts the shared layer `layer` directly above `above` in the chain of
+    /// `region`. The machine keeps running. It sees each page of the layer
+    /// either in the old or in the new version, never a mix. Fails if the layer
+    /// has more than 64 pages or if the chain is full.
     pub fn insert(
         &self,
         region: &RegionName,
@@ -252,8 +252,8 @@ impl Control {
         })
     }
 
-    /// The layer `layer` taken out of the chain of `region`, as
-    /// [`Control::insert`] put it in; the machine runs on.
+    /// Removes `layer` from the chain of `region`. It is the reverse of
+    /// [`Control::insert`], and the machine keeps running.
     pub fn take_out(
         &self,
         region: &RegionName,
