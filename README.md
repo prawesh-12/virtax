@@ -5,13 +5,21 @@
 >
 > Kinship is a command-line tool for servers that run virtax. It speeds up a slow library function in every running copy of a VM at once, such as thousands of AI agent sandboxes. It tests each new version on real calls first, and one command takes it back.
 >
-> | Use case | More work in the same CPU time |
+> | Use case, imitated by scripts on a laptop | More work in the same CPU time |
 > |---|---|
 > | AI agent sandboxes | **17.9%** |
 > | RL rollouts | **8.7%** |
 > | Data preparation | **3.3%** |
 >
-> **What I changed in virtax:** the kernel module can insert a layer into the memory of a running VM and remove it again. The worker applies and withdraws improvements. The vmm can stop a VM at a function call. **[See all changes in one view](https://github.com/prawesh-12/virtax/compare/v0.1.23...kinship)**
+> **What I changed in virtax.** Virtax already shares the memory of a snapshot between all VMs that start from it. This branch adds a way to change that shared memory under a running VM:
+>
+> | Part | What I added | Main files |
+> |---|---|---|
+> | Kernel module | Insert a layer into the memory of a running VM, and take it out again | [insert.zig](worker/kernel/zig/insert.zig), [control.zig](worker/kernel/zig/control.zig) |
+> | Worker | Gives the new layers to running, waking, and new VMs, and takes them away again | [improve.rs](worker/bin/src/work/improve.rs), [work.rs](worker/bin/src/work.rs) |
+> | VMM | Shows where a VM spends its time, and stops a temporary copy of a VM at a function call | [catch.rs](worker/vmm/src/vm/catch.rs), [vmm.proto](worker/vmm/proto/virtax/vmm/vmm.proto) |
+>
+> These changes add about 2,300 lines, and two fifths of them are tests. **[A detailed explanation with diagrams](https://github.com/prawesh-12/kinship/blob/main/docs/virtax-changes.md)**, and [every change in one view](https://github.com/prawesh-12/virtax/compare/v0.1.23...kinship).
 >
 > **To build it,** clone Kinship into the folder `kinship/` of this repository and follow [these steps](https://github.com/prawesh-12/kinship#build-and-run). This branch stays on virtax v0.1.23, the release that I tested.
 
