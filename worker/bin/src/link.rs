@@ -1059,6 +1059,14 @@ impl Hearing {
         self.changed.send_modify(|generation| *generation += 1);
     }
 
+    /// Forgets that `layer` was heard to be saved: the cluster has since
+    /// dropped it from the pool.
+    pub fn not_saved(&self, layer: &MemoryLayerName) {
+        self.change(|heard| {
+            heard.saved.remove(layer);
+        });
+    }
+
     /// Which conversation with the storage server this is: it grows each time
     /// the two start to talk again.
     pub fn conversation(&self) -> u64 {

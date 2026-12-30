@@ -47,6 +47,30 @@ pub trait Memory: Send + Sync + 'static {
         as_: &MemoryLayerName,
     ) -> anyhow::Result<Made>;
 
+    /// The shared layer `layer` put above `above` under `region`, whose
+    /// machine runs on, and how many of its pages that machine does not see,
+    /// as it has its own.
+    fn insert(
+        &self,
+        region: &RegionName,
+        layer: &MemoryLayerName,
+        above: &MemoryLayerName,
+    ) -> anyhow::Result<(Made, u32)> {
+        let _ = (layer, above);
+        anyhow::bail!("no layer can be put under {region}")
+    }
+
+    /// The shared layer `layer` taken out from under `region`, whose machine
+    /// runs on.
+    fn take_out(
+        &self,
+        region: &RegionName,
+        layer: &MemoryLayerName,
+    ) -> anyhow::Result<(Made, u32)> {
+        let _ = layer;
+        anyhow::bail!("no layer can be taken out from under {region}")
+    }
+
     fn receive(&self, layer: &MemoryLayerName, size: u64) -> anyhow::Result<Received>;
 
     fn remove(&self, region: &RegionName) -> anyhow::Result<Outcome>;
@@ -885,6 +909,25 @@ impl Memory for Module {
         Ok(control()?
             .merge(&region_name(region)?, &layers, &layer(as_)?)??
             .into())
+    }
+
+    fn insert(
+        &self,
+        region: &RegionName,
+        name: &MemoryLayerName,
+        above: &MemoryLayerName,
+    ) -> anyhow::Result<(Made, u32)> {
+        let done = control()?.insert(&region_name(region)?, &layer(name)?, &layer(above)?)??;
+        Ok((done.region.into(), done.hidden))
+    }
+
+    fn take_out(
+        &self,
+        region: &RegionName,
+        name: &MemoryLayerName,
+    ) -> anyhow::Result<(Made, u32)> {
+        let done = control()?.take_out(&region_name(region)?, &layer(name)?)??;
+        Ok((done.region.into(), done.hidden))
     }
 
     fn receive(&self, name: &MemoryLayerName, size: u64) -> anyhow::Result<Received> {
