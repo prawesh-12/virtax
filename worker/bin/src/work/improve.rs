@@ -92,7 +92,7 @@ fn as_this_server_can(record: Record) -> Improvement {
     }
     static TOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     if lock(&TOLD).insert(record.id.clone()) {
-        tracing::warn!(improvement = %record.id, lacks, "this server's processor cannot run it: no machine here gets it");
+        tracing::warn!(improvement = %record.id, lacks, "this server's CPU cannot run the improvement, so no machine here gets it");
     }
     Record { share: 0, ..record }.into()
 }
@@ -103,12 +103,12 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         match kinship_plan::record::all(&directory) {
             Ok((records, bad)) => {
                 for why in bad {
-                    tracing::warn!("a record of an improvement is left out: {why}");
+                    tracing::warn!("the record of an improvement is skipped: {why}");
                 }
                 records.into_iter().map(as_this_server_can).collect()
             }
             Err(error) => {
-                tracing::warn!(directory = %directory.display(), "the records of improvements are not read: {error}");
+                tracing::warn!(directory = %directory.display(), "the records of improvements cannot be read: {error}");
                 Vec::new()
             }
         }
@@ -138,7 +138,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
                     return one;
                 }
                 if running {
-                    tracing::warn!(improvement = %one.id, "a layer of it is not to be had: machines go on without it");
+                    tracing::warn!(improvement = %one.id, "a layer of the improvement is not available, so machines run without it");
                 }
                 Improvement { share: 0, ..one }
             })
@@ -171,7 +171,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// machine's next check.
     pub(super) async fn improve(&mut self, id: &MachineId) {
         if let Err(error) = self.improve_regions(id).await {
-            tracing::warn!(%id, "its improvements are not as wanted: {error:#}");
+            tracing::warn!(%id, "the improvements of this machine could not be updated: {error:#}");
         }
     }
 
@@ -186,7 +186,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             tokio::select! {
                 kept = &mut keeping => {
                     if let Err(error) = kept {
-                        tracing::error!(%id, "what the worker holds is not kept: {error}");
+                        tracing::error!(%id, "the worker's state could not be saved: {error}");
                     }
                     return;
                 }

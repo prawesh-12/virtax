@@ -57,7 +57,7 @@ pub trait Memory: Send + Sync + 'static {
         above: &MemoryLayerName,
     ) -> anyhow::Result<(Made, u32)> {
         let _ = (layer, above);
-        anyhow::bail!("no layer can be put under {region}")
+        anyhow::bail!("this memory cannot insert a layer into {region}")
     }
 
     /// Removes the shared layer `layer` from `region` while the machine keeps
@@ -68,7 +68,7 @@ pub trait Memory: Send + Sync + 'static {
         layer: &MemoryLayerName,
     ) -> anyhow::Result<(Made, u32)> {
         let _ = layer;
-        anyhow::bail!("no layer can be taken out from under {region}")
+        anyhow::bail!("this memory cannot remove a layer from {region}")
     }
 
     fn receive(&self, layer: &MemoryLayerName, size: u64) -> anyhow::Result<Received>;

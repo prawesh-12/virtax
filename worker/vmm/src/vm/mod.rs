@@ -1638,7 +1638,7 @@ impl Vm {
         if let Some(trap) = trap {
             let mut first = [0; 4];
             guest.read_slice(&mut first, trap.at())?;
-            anyhow::ensure!(cfg!(target_arch = "x86_64"), "only x86-64 processors can be caught");
+            anyhow::ensure!(cfg!(target_arch = "x86_64"), "a machine can be stopped at a function on x86-64 only");
             guest.write_slice(&[catch::BREAKPOINT], trap.at())?;
             let (was, passed_over) = (first[0], catch::does_nothing(first));
             self.processors
@@ -1656,7 +1656,7 @@ impl Vm {
             .processors
             .vcpus()
             .get(id)
-            .context("the machine has no such processor")?;
+            .context("the machine does not have this processor")?;
         Ok(Some((id, arch::save_processor(&lock(vcpu), &self.host)?)))
     }
 

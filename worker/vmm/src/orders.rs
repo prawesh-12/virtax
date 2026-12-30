@@ -1412,7 +1412,7 @@ impl vmm_server::Vmm for Orders {
         self.running(move |vm| {
             vm.catch(trap)
                 .map_err(|error| Status::failed_precondition(format!("{error:#}")))?;
-            tracing::info!(?trap, "the machine's processors are caught where asked");
+            tracing::info!(?trap, "the trap for the machine's processors is updated");
             Ok(proto::CatchAnswer {})
         })
         .await
@@ -1465,7 +1465,7 @@ impl vmm_server::Vmm for Orders {
             let done = vm
                 .mend(&changes)
                 .map_err(|error| Status::internal(format!("{error:#}")))?;
-            tracing::info!(done, changes = changes.len(), "the machine's own copy is mended");
+            tracing::info!(done, changes = changes.len(), "the machine's own copy of the page is repaired");
             Ok(proto::MendAnswer { done })
         })
         .await

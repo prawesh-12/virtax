@@ -5953,7 +5953,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         kept_of: Option<&MachineId>,
     ) -> anyhow::Result<Option<Outcome>> {
         if improve::layers(&self.improvements()).contains(layer) {
-            tracing::debug!(%layer, "a layer of memory is kept, not forgotten: an improvement needs it");
+            tracing::debug!(%layer, "a layer of memory is kept, because an improvement needs it");
             return Ok(None);
         }
         let held = lock(&self.held).0.values().any(|machine| {
