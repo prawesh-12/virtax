@@ -7,9 +7,9 @@ use virtax_machine::{Bytes, HostFile};
 
 use crate::abi::{self, Plain};
 use crate::failures::{
-    CreateFailure, Error, ExportFailure, ForgetFailure, FreezeFailure, LayerExists, LayerInUse,
+    CreateFailure, Error, ExportFailure, ForgetFailure, FreezeFailure, InsertFailure, LayerExists, LayerInUse,
     LayerIncomplete, MergeFailure, NoRoom, NoSuchLayer, NoSuchRegion, NotShared, NotTogether,
-    RegionInUse, RemoveFailure, Unencodable, WriteFailure, unknown,
+    RegionInUse, RemoveFailure, TakeOutFailure, Unencodable, WriteFailure, unknown,
 };
 use crate::names::{MemoryLayerName, MemoryName, RegionName, decoded};
 use crate::pages::{Pages, counted, listed};
@@ -29,6 +29,15 @@ fn path(file: &HostFile) -> Result<abi::Path, Unencodable> {
 }
 
 pub struct Control(File);
+
+/// A region whose chain has a layer more, or one less.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inserted {
+    pub region: Region,
+    /// How many of the layer's pages the region does not see, since a layer
+    /// above it has them too: the machine's own copies, most often.
+    pub hidden: u32,
+}
 
 /// A piece of the pages written since last asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,6 +206,73 @@ impl Control {
                 layer: as_.clone(),
             })),
             abi::NOT_TOGETHER => Err(MergeFailure::NotTogether(NotTogether {
+                region: region.clone(),
+            })),
+            other => return Err(unknown(other)),
+        })
+    }
+
+    /// The whole shared layer `layer` put directly above `above` in the chain
+    /// of `region`. The machine runs on: each page the layer has is the old
+    /// one or the new one to it, never a mix. A layer of more than 64 pages
+    /// and a chain that is full already are errors.
+    pub fn insert(
+        &self,
+        region: &RegionName,
+        layer: &MemoryLayerName,
+        above: &MemoryLayerName,
+    ) -> io::Result<Result<Inserted, InsertFailure>> {
+        let mut argument = abi::Insert::zeroed();
+        argument.region.name = region.encode();
+        argument.layer = layer.encode();
+        argument.above = above.encode();
+        // SAFETY: the argument is the struct this ioctl takes, and lives through the call.
+        unsafe { abi::insert(self.0.as_raw_fd(), &mut *argument) }?;
+        Ok(match argument.failure {
+            abi::NONE => Ok(Inserted {
+                region: Region::decode(&argument.region)?,
+                hidden: argument.hidden,
+            }),
+            abi::NO_SUCH_REGION => Err(InsertFailure::NoSuchRegion(NoSuchRegion {
+                region: region.clone(),
+            })),
+            abi::NO_SUCH_LAYER => Err(InsertFailure::NoSuchLayer(NoSuchLayer {
+                layer: layer.clone(),
+            })),
+            abi::LAYER_EXISTS => Err(InsertFailure::LayerExists(LayerExists {
+                layer: layer.clone(),
+            })),
+            abi::LAYER_INCOMPLETE => Err(InsertFailure::LayerIncomplete(LayerIncomplete {
+                layer: layer.clone(),
+            })),
+            abi::NOT_TOGETHER => Err(InsertFailure::NotTogether(NotTogether {
+                region: region.clone(),
+            })),
+            other => return Err(unknown(other)),
+        })
+    }
+
+    /// The layer `layer` taken out of the chain of `region`, as
+    /// [`Control::insert`] put it in; the machine runs on.
+    pub fn take_out(
+        &self,
+        region: &RegionName,
+        layer: &MemoryLayerName,
+    ) -> io::Result<Result<Inserted, TakeOutFailure>> {
+        let mut argument = abi::TakeOut::zeroed();
+        argument.region.name = region.encode();
+        argument.layer = layer.encode();
+        // SAFETY: the argument is the struct this ioctl takes, and lives through the call.
+        unsafe { abi::take_out(self.0.as_raw_fd(), &mut *argument) }?;
+        Ok(match argument.failure {
+            abi::NONE => Ok(Inserted {
+                region: Region::decode(&argument.region)?,
+                hidden: argument.hidden,
+            }),
+            abi::NO_SUCH_REGION => Err(TakeOutFailure::NoSuchRegion(NoSuchRegion {
+                region: region.clone(),
+            })),
+            abi::NOT_TOGETHER => Err(TakeOutFailure::NotTogether(NotTogether {
                 region: region.clone(),
             })),
             other => return Err(unknown(other)),

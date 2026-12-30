@@ -13,11 +13,11 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
 
-pub use control::{Control, Held, Keeping, Listed, Told};
+pub use control::{Control, Held, Inserted, Keeping, Listed, Told};
 pub use failures::{
-    CreateFailure, Error, ExportFailure, ForgetFailure, FreezeFailure, LayerExists, LayerInUse,
+    CreateFailure, Error, ExportFailure, ForgetFailure, FreezeFailure, InsertFailure, LayerExists, LayerInUse,
     LayerIncomplete, MergeFailure, NoRoom, NoSuchLayer, NoSuchMemory, NoSuchRegion, NotShared,
-    NotTogether, OutgoingFailure, RegionInUse, RemoveFailure, Unencodable, WriteFailure,
+    NotTogether, OutgoingFailure, RegionInUse, RemoveFailure, TakeOutFailure, Unencodable, WriteFailure,
 };
 pub use memory::{Memory, Sealed};
 pub use names::{BadName, MemoryLayerName, MemoryName, RegionName};
@@ -35,10 +35,11 @@ const COPIES_OUTSIDE_LOCKS: &str = "/sys/module/virtax_host/parameters/copies_ou
 pub const ABI_PARAMETER: &str = "/sys/module/virtax_host/parameters/abi";
 const MODULE: &str = "/sys/module/virtax_host";
 
-/// The numbers of the module's ABI this build can use: 2, and 1, which has
+/// The numbers of the module's ABI this build can use: 3, 2, which has no
+/// [`Control::insert`] nor [`Control::take_out`], and 1, which also has
 /// no regions listing ([`Control::regions`] says None) and lays past keep
 /// with no bound (no [`NoRoom`]).
-pub const KNOWN_ABIS: &[u32] = &[1, abi::VERSION];
+pub const KNOWN_ABIS: &[u32] = &[1, 2, abi::VERSION];
 
 /// The number of the ABI the loaded host module speaks, from its parameter
 /// `abi`; None when no host module is loaded. A module from before it said
@@ -212,6 +213,14 @@ mod tests {
                 "write",
                 nix::request_code_readwrite!(b'x', 15, size_of::<abi::Write>()),
             ),
+            (
+                "insert",
+                nix::request_code_readwrite!(b'x', 17, size_of::<abi::Insert>()),
+            ),
+            (
+                "take out",
+                nix::request_code_readwrite!(b'x', 18, size_of::<abi::TakeOut>()),
+            ),
         ];
         let missing: Vec<_> = commands
             .iter()
@@ -237,6 +246,14 @@ mod tests {
             16 + abi::MOST_LAYERS * 64 + 64 + 64 + size_of::<abi::Region>()
         );
         assert_eq!(size_of::<abi::Freeze>(), 8 + 64 + size_of::<abi::Region>());
+        assert_eq!(
+            size_of::<abi::Insert>(),
+            8 + 3 * 64 + size_of::<abi::Region>()
+        );
+        assert_eq!(
+            size_of::<abi::TakeOut>(),
+            8 + 64 + size_of::<abi::Region>()
+        );
         assert_eq!(size_of::<abi::Map>(), 64 + 64 + 8 + 8);
         assert_eq!(size_of::<abi::Written>(), 64 + 40 + 8);
         assert_eq!(size_of::<abi::Read>(), 64 + 48 + 8);

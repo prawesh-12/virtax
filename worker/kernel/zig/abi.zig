@@ -2,7 +2,7 @@ pub const name_size = 64;
 pub const path_size = 4096;
 pub const most_layers = 64;
 /// The number of this ABI, as abi.h and src/abi.rs say it.
-pub const version: u32 = 2;
+pub const version: u32 = 3;
 
 pub const Name = [name_size]u8;
 pub const Path = [path_size]u8;
@@ -91,6 +91,25 @@ pub const Merge = extern struct {
     layers: [most_layers]Name,
     as: Name,
     missing: Name,
+    region: Region,
+};
+
+/// Puts `layer` above the layer `above` in the region's chain. `hidden` says
+/// how many of its pages this region does not see, as a layer above has them.
+pub const Insert = extern struct {
+    failure: Failure,
+    hidden: u32,
+    layer: Name,
+    above: Name,
+    missing: Name,
+    region: Region,
+};
+
+/// Takes `layer` out of the region's chain again.
+pub const TakeOut = extern struct {
+    failure: Failure,
+    hidden: u32,
+    layer: Name,
     region: Region,
 };
 
@@ -241,6 +260,8 @@ pub const control = struct {
     pub const read = readWrite(14, Read);
     pub const write = readWrite(15, Write);
     pub const regions = readWrite(16, Regions);
+    pub const insert = readWrite(17, Insert);
+    pub const take_out = readWrite(18, TakeOut);
 };
 
 pub const memory = struct {
@@ -255,7 +276,7 @@ pub const storage = struct {
 };
 
 comptime {
-    for (.{ Import, Create, Export, Map, Freeze, Merge, Read, Write, Written, Receive, Holds, Remove, Forget, PutAway, Held, Open, Runs, Take }) |T| {
+    for (.{ Import, Create, Export, Map, Freeze, Merge, Insert, TakeOut, Read, Write, Written, Receive, Holds, Remove, Forget, PutAway, Held, Open, Runs, Take }) |T| {
         if (@sizeOf(T) >= 1 << 14) @compileError("an ioctl argument must stay under 16 KiB");
     }
 }

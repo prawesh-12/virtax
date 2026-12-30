@@ -3,6 +3,7 @@ const abi = @import("abi.zig");
 const Away = @import("Away.zig");
 const freeze = @import("freeze.zig");
 const merge = @import("merge.zig");
+const insert = @import("insert.zig");
 const kernel = @import("kernel.zig");
 const names = @import("names.zig");
 const runs = @import("runs.zig");
@@ -169,6 +170,38 @@ fn mergeLayers(argument: *abi.Merge) c_int {
     };
     region.describe(&argument.region);
     return done(argument);
+}
+
+fn insertLayer(argument: *abi.Insert) c_int {
+    const region = Region.find(&argument.region.name) orelse return failed(argument, .no_such_region);
+    const layer = Layer.find(&argument.layer) orelse return failed(argument, .no_such_layer);
+    if (layer.is == .own or layer.origin == .file or layer.pages != region.pages) return -E.INVAL;
+    if (!layer.isWhole()) return failed(argument, .layer_incomplete);
+    if (insert.find(region.chain, &argument.layer) != null) return failed(argument, .layer_exists);
+    const at = insert.find(region.chain, &argument.above) orelse return failed(argument, .not_together);
+    for (region.chain.layers[at + 1 .. region.chain.depth]) |higher| {
+        if (higher.origin == .file) return -E.INVAL;
+    }
+    argument.hidden = insert.above(region, at, layer) catch |failure| return refused(failure);
+    region.describe(&argument.region);
+    return done(argument);
+}
+
+fn takeLayerOut(argument: *abi.TakeOut) c_int {
+    const region = Region.find(&argument.region.name) orelse return failed(argument, .no_such_region);
+    const at = insert.find(region.chain, &argument.layer) orelse return failed(argument, .not_together);
+    if (region.chain.layers[at].origin == .file) return -E.INVAL;
+    argument.hidden = insert.out(region, at) catch |failure| return refused(failure);
+    region.describe(&argument.region);
+    return done(argument);
+}
+
+fn refused(failure: insert.Error) c_int {
+    return switch (failure) {
+        error.TooDeep => -E.NOSPC,
+        error.TooLarge => -E.INVAL,
+        error.OutOfMemory => -E.NOMEM,
+    };
 }
 
 /// Finds the region under the module's lock and pins it, so that it is not
@@ -360,6 +393,8 @@ fn locked(command: u32, argument: [*]u8) c_int {
         abi.control.put_away => putAway(@ptrCast(@alignCast(argument))),
         abi.control.held => Away.held(@ptrCast(@alignCast(argument))),
         abi.control.merge => mergeLayers(@ptrCast(@alignCast(argument))),
+        abi.control.insert => insertLayer(@ptrCast(@alignCast(argument))),
+        abi.control.take_out => takeLayerOut(@ptrCast(@alignCast(argument))),
         else => -E.NOTTY,
     };
     // What a forget, a region's removal or a failed merge gave up is freed with the

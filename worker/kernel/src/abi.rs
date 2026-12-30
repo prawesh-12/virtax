@@ -2,7 +2,7 @@ pub const NAME_SIZE: usize = 64;
 pub const PATH_SIZE: usize = 4096;
 pub const MOST_LAYERS: usize = 64;
 /// The number of this ABI, as abi.h and abi.zig say it.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 pub type Name = [u8; NAME_SIZE];
 pub type Path = [u8; PATH_SIZE];
@@ -99,6 +99,24 @@ pub struct Merge {
     pub layers: [Name; MOST_LAYERS],
     pub as_: Name,
     pub missing: Name,
+    pub region: Region,
+}
+
+#[repr(C)]
+pub struct Insert {
+    pub failure: u32,
+    pub hidden: u32,
+    pub layer: Name,
+    pub above: Name,
+    pub missing: Name,
+    pub region: Region,
+}
+
+#[repr(C)]
+pub struct TakeOut {
+    pub failure: u32,
+    pub hidden: u32,
+    pub layer: Name,
     pub region: Region,
 }
 
@@ -259,6 +277,8 @@ nix::ioctl_readwrite!(merge, b'x', 13, Merge);
 nix::ioctl_readwrite!(read, b'x', 14, Read);
 nix::ioctl_readwrite!(write, b'x', 15, Write);
 nix::ioctl_readwrite!(regions, b'x', 16, Regions);
+nix::ioctl_readwrite!(insert, b'x', 17, Insert);
+nix::ioctl_readwrite!(take_out, b'x', 18, TakeOut);
 nix::ioctl_readwrite!(take, b'x', 1, Take);
 nix::ioctl_readwrite!(release, b'x', 2, Release);
 nix::ioctl_none!(seal, b'x', 3);
@@ -284,6 +304,6 @@ macro_rules! plain {
 }
 
 plain!(
-    Import, Create, Export, Map, Freeze, Merge, Read, Write, Written, Receive, Holds, Remove,
-    Forget, PutAway, Held, Open, Runs, Take, Listed, Regions
+    Import, Create, Export, Map, Freeze, Merge, Insert, TakeOut, Read, Write, Written, Receive,
+    Holds, Remove, Forget, PutAway, Held, Open, Runs, Take, Listed, Regions
 );

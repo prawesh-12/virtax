@@ -112,6 +112,30 @@ pub enum MergeFailure {
     NotTogether(NotTogether),
 }
 
+/// `above` is not a layer under the region, or the layer to put in or take
+/// out is under it already or not at all.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InsertFailure {
+    #[error(transparent)]
+    NoSuchRegion(NoSuchRegion),
+    #[error(transparent)]
+    NoSuchLayer(NoSuchLayer),
+    #[error(transparent)]
+    LayerExists(LayerExists),
+    #[error(transparent)]
+    LayerIncomplete(LayerIncomplete),
+    #[error(transparent)]
+    NotTogether(NotTogether),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TakeOutFailure {
+    #[error(transparent)]
+    NoSuchRegion(NoSuchRegion),
+    #[error(transparent)]
+    NotTogether(NotTogether),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RemoveFailure {
     #[error(transparent)]
