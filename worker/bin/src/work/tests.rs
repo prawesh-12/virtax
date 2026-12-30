@@ -456,6 +456,7 @@ mod handover;
 mod held;
 mod hibernation;
 mod idle_disks;
+mod improve;
 mod lacking;
 mod last;
 mod layers;
@@ -801,6 +802,59 @@ impl Memory for FakeMemory {
             under: merged,
             own,
         })
+    }
+
+    fn insert(
+        &self,
+        region: &RegionName,
+        layer: &MemoryLayerName,
+        above: &MemoryLayerName,
+    ) -> anyhow::Result<(Made, u32)> {
+        let mut module = self.0.lock().unwrap();
+        if !module.layers.contains(layer) {
+            bail!("no such layer {layer}");
+        }
+        let (under, own) = module
+            .regions
+            .get_mut(region)
+            .ok_or_else(|| anyhow!("no such region {region}"))?;
+        if under.contains(layer) {
+            bail!("{layer} is under {region} already");
+        }
+        let at = under
+            .iter()
+            .position(|known| known == above)
+            .ok_or_else(|| anyhow!("{above} is not under {region}"))?;
+        under.insert(at + 1, layer.clone());
+        let made = Made {
+            name: region.clone(),
+            under: under.clone(),
+            own: own.clone(),
+        };
+        Ok((made, 0))
+    }
+
+    fn take_out(
+        &self,
+        region: &RegionName,
+        layer: &MemoryLayerName,
+    ) -> anyhow::Result<(Made, u32)> {
+        let mut module = self.0.lock().unwrap();
+        let (under, own) = module
+            .regions
+            .get_mut(region)
+            .ok_or_else(|| anyhow!("no such region {region}"))?;
+        let at = under
+            .iter()
+            .position(|known| known == layer)
+            .ok_or_else(|| anyhow!("{layer} is not under {region}"))?;
+        under.remove(at);
+        let made = Made {
+            name: region.clone(),
+            under: under.clone(),
+            own: own.clone(),
+        };
+        Ok((made, 0))
     }
 
     fn write(&self, memory: &str, at: u64, data: &[u8]) -> anyhow::Result<()> {
