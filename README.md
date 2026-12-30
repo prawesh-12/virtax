@@ -1,21 +1,21 @@
-# Kinship: faster code for running machines, without a restart
+# Kinship: faster code for running VMs, without a restart
 
 > [!IMPORTANT]
 > **This is my fork of virtax. Start with the project itself: [github.com/prawesh-12/kinship](https://github.com/prawesh-12/kinship)**
 >
-> Kinship gives all machines of a family a faster version of a hot library function at once, while they run, through the memory layers they share. Each new version is first judged against the original on real calls, in copies of a live machine.
+> Kinship is a command-line tool for servers that run virtax. It speeds up a slow library function in every running copy of a VM at once, such as thousands of AI agent sandboxes. It tests each new version on real calls first, and one command takes it back.
 >
-> | In my tests | More work done |
+> | Use case | More work in the same CPU time |
 > |---|---|
-> | AI agents' machines | **17.9%** |
+> | AI agent sandboxes | **17.9%** |
 > | RL rollouts | **8.7%** |
 > | Data preparation | **3.3%** |
 >
-> **What I changed in virtax:** the host module can put a layer into a running machine and take it out, the worker delivers and withdraws improvements, and the vmm can stop a machine at a function. **[See all changes in one view](https://github.com/prawesh-12/virtax/compare/v0.1.23...kinship)**
+> **What I changed in virtax:** the kernel module can insert a layer into the memory of a running VM and remove it again. The worker applies and withdraws improvements. The vmm can stop a VM at a function call. **[See all changes in one view](https://github.com/prawesh-12/virtax/compare/v0.1.23...kinship)**
 >
-> **To build it,** clone Kinship into the folder `kinship/`: [all steps](https://github.com/prawesh-12/kinship#build-and-run). Virtax's `main` has moved on since v0.1.23, and this branch stays on the release that I tested.
+> **To build it,** clone Kinship into the folder `kinship/` of this repository and follow [these steps](https://github.com/prawesh-12/kinship#build-and-run). This branch stays on virtax v0.1.23, the release that I tested.
 
-*Below is virtax's own README, unchanged.*
+*Virtax's own README starts here, unchanged.*
 
 ---
 
