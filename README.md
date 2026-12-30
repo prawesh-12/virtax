@@ -1,3 +1,24 @@
+# Kinship: faster code for running machines, without a restart
+
+> [!IMPORTANT]
+> **This is my fork of virtax. Start with the project itself: [github.com/prawesh-12/kinship](https://github.com/prawesh-12/kinship)**
+>
+> Kinship gives all machines of a family a faster version of a hot library function at once, while they run, through the memory layers they share. Each new version is first judged against the original on real calls, in copies of a live machine.
+>
+> | In my tests | More work done |
+> |---|---|
+> | AI agents' machines | **17.9%** |
+> | RL rollouts | **8.7%** |
+> | Data preparation | **3.3%** |
+>
+> **What I changed in virtax:** the host module can put a layer into a running machine and take it out, the worker delivers and withdraws improvements, and the vmm can stop a machine at a function. **[See all changes in one view](https://github.com/prawesh-12/virtax/compare/v0.1.23...kinship)**
+>
+> **To build it,** clone Kinship into the folder `kinship/`: [all steps](https://github.com/prawesh-12/kinship#build-and-run). Virtax's `main` has moved on since v0.1.23, and this branch stays on the release that I tested.
+
+*Below is virtax's own README, unchanged.*
+
+---
+
 ![Virtax](.github/assets/virtax-logo-light.png#gh-light-mode-only)
 ![Virtax](.github/assets/virtax-logo-dark.png#gh-dark-mode-only)
 
